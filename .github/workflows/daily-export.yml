@@ -82,6 +82,8 @@ jobs:
         if: ${{ steps.gate.outputs.run != 'false' }}
         env:
           TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          TT_TOKEN_URL: ${{ secrets.TT_TOKEN_URL }}
+          TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
@@ -95,6 +97,8 @@ jobs:
         # 和 GMV 一起跑，取昨天日期；有消耗才写入，0 消耗默认过滤（回填模式跳过，只回填 GMV）
         env:
           TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          TT_TOKEN_URL: ${{ secrets.TT_TOKEN_URL }}
+          TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
