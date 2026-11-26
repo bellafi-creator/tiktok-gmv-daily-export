@@ -7,7 +7,8 @@
 - 每日增量：调用方传入 START_DATE=END_DATE=昨天
 
 环境变量：
-  TIKTOK_ACCESS_TOKEN
+  TIKTOK_ACCESS_TOKEN                 兜底 access_token
+  TT_TOKEN_URL / TT_TOKEN_KEY         Cloudflare Worker 托管 token（优先）
   FEISHU_APP_ID / FEISHU_APP_SECRET   （应用身份 tenant token 写表格）
   FEISHU_WEBHOOK
   START_DATE / END_DATE
@@ -27,6 +28,7 @@ from cloud_export import (
     FeishuClient, log, notify, tiktok_get,
     FEISHU_WIKI_TOKEN,
 )
+from tiktok_token import resolve_tiktok_access_token
 
 # ─── VSA 表配置 ───
 FEISHU_VSA_SHEET_ID = "4WJCnI"
@@ -306,7 +308,7 @@ def delete_existing_dates(feishu, ss_token, start_date_str, end_date_str):
 
 
 def main():
-    access_token = os.environ.get("TIKTOK_ACCESS_TOKEN", "")
+    access_token, token_source = resolve_tiktok_access_token()
     feishu_app_id = os.environ.get("FEISHU_APP_ID", "")
     feishu_app_secret = os.environ.get("FEISHU_APP_SECRET", "")
     webhook = os.environ.get("FEISHU_WEBHOOK", "")
@@ -318,8 +320,9 @@ def main():
     log(f"VSA 导出日期范围: {start_date} ~ {end_date}")
 
     if not access_token:
-        log("缺少 TIKTOK_ACCESS_TOKEN")
+        log("缺少可用的 TikTok access_token（Worker 与 TIKTOK_ACCESS_TOKEN 均不可用）")
         sys.exit(1)
+    log(f"TikTok token 来源: {token_source}")
     if not (feishu_app_id and feishu_app_secret):
         log("缺少 FEISHU_APP_ID / FEISHU_APP_SECRET")
         sys.exit(1)
