@@ -27,7 +27,9 @@ GitHub Actions (cron UTC 08:01 = 北京 16:01)
 
 | 名称 | 说明 |
 |---|---|
-| `TIKTOK_ACCESS_TOKEN` | TikTok Marketing API access token（约 24h 过期，失效需重新授权） |
+| `TIKTOK_ACCESS_TOKEN` | 兜底 TikTok access token（约 24h 过期；配了 Worker 后仅在 Worker 不可用时生效） |
+| `TT_TOKEN_URL` | 托管 Worker 根地址，如 `https://xxx.workers.dev` |
+| `TT_TOKEN_KEY` | 与 Worker `WORKER_KEY` 相同，用于 `/token?key=` 鉴权 |
 | `FEISHU_APP_ID` | 飞书自建应用 App ID（`cli_` 开头，建议新建归接手人所有） |
 | `FEISHU_APP_SECRET` | 飞书自建应用 App Secret |
 | `FEISHU_WEBHOOK` | 飞书自定义机器人 webhook（通知用） |
@@ -45,14 +47,17 @@ GitHub Actions (cron UTC 08:01 = 北京 16:01)
 
 ## 日常维护
 
-**唯一维护点：TikTok token 失效（约 24h，服务端有宽限）**
+**TikTok token（已接入 03/02 共用的 Cloudflare Worker）**
 
-失效时飞书机器人会收到「TikTok token 已失效」通知。更新步骤：
+三个脚本都优先从 `TT_TOKEN_URL + TT_TOKEN_KEY` 拉取最新 token，失败才回退到
+`TIKTOK_ACCESS_TOKEN` Secret。因此重新授权时**不用改 GitHub Secret**：
 
-1. 本地跑 `python src/auth.py` 重新授权（浏览器扫码/登录一次）
-2. 更新 GitHub Secret：
-   `gh secret set TIKTOK_ACCESS_TOKEN -b "新token" -R <你的GitHub账号>/<你的仓库名>`
-3. 手动触发补跑当天数据（见上）
+1. 浏览器打开 `https://<Worker域名>/login`
+2. 用有广告账户权限的 TikTok 账号登录同意
+3. Worker 自动加密替换 token，下一次定时任务自动用新 token
+
+应用过审拿到 `refresh_token` 后，Worker 的 Cron Trigger 每 12 小时自动续期，
+连第 1 步都不用做；未过审时仍需到期点一次 `/login`（约 24h 一次）。
 
 飞书侧已改为应用身份，token 每次自动获取，**无需手动维护**。
 
