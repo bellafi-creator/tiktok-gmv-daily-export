@@ -43,6 +43,8 @@ jobs:
       - name: Run VSA backfill
         env:
           TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          TT_TOKEN_URL: ${{ secrets.TT_TOKEN_URL }}
+          TT_TOKEN_KEY: ${{ secrets.TT_TOKEN_KEY }}
           FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
           FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
