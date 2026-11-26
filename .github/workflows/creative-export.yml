@@ -1,0 +1,53 @@
+name: Creative Data Export
+
+# 素材级创意数据导出（「Creative data for all campaigns」）
+# 手动触发：mode=monthly 跑整月（默认上月），或 weekly 跑上周+本月至今
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '导出模式 monthly(整月) / last_week / month_to_date'
+        required: false
+        default: 'monthly'
+      month_start:
+        description: '月度开始 YYYY-MM-DD（mode=monthly 时生效，留空=上月整月）'
+        required: false
+        default: ''
+      month_end:
+        description: '月度结束 YYYY-MM-DD（mode=monthly 时生效，留空=上月整月）'
+        required: false
+        default: ''
+      dry_run:
+        description: '只拉取不写入（true/false）'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: creative-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install requests
+
+      - name: Run creative export
+        env:
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          MODE: ${{ github.event.inputs.mode }}
+          MONTH_START: ${{ github.event.inputs.month_start }}
+          MONTH_END: ${{ github.event.inputs.month_end }}
+          DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        run: python cloud_creative_export.py

@@ -1,0 +1,53 @@
+name: VSA Backfill (一次性)
+
+# 一次性回填 VSA 数据：从 TikTok 拉指定日期范围的数据写入飞书 VSA 后台数据表
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: '起始日期 YYYY-MM-DD（默认 2026-08-17）'
+        required: false
+        default: '2026-08-17'
+      end_date:
+        description: '结束日期 YYYY-MM-DD（默认 2026-08-30）'
+        required: false
+        default: '2026-08-30'
+      include_zero_spend:
+        description: '是否写入 spend=0 的行（1=写入，0=过滤；默认 0）'
+        required: false
+        default: '0'
+      overwrite_dates:
+        description: '强制覆盖日期范围（格式 2026-08-17~2026-08-31，留空则不去重删旧数据）'
+        required: false
+        default: ''
+
+# 防并行：与 daily-export 共享并发组（避免同时写表冲突）
+concurrency:
+  group: vsa-backfill
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        run: pip install requests
+
+      - name: Run VSA backfill
+        env:
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          START_DATE: ${{ github.event.inputs.start_date }}
+          END_DATE: ${{ github.event.inputs.end_date }}
+          INCLUDE_ZERO_SPEND: ${{ github.event.inputs.include_zero_spend }}
+          OVERWRITE_DATES: ${{ github.event.inputs.overwrite_dates }}
+        run: python backfill_vsa.py

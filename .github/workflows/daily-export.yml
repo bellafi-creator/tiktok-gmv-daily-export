@@ -1,0 +1,110 @@
+name: Daily GMV+VSA Export
+
+# 定时触发统一由 cron-job.org 调 workflow_dispatch 完成（每天 16:05 北京时间），时间精准可控。
+#
+# ⚠️ 绝对不要启用 GitHub 内置 schedule：
+#    实测（2026-09~10 全量统计）schedule 实际执行时间稳定延迟 4.3~9.4 小时，
+#    全部落在北京时间 20:20~01:31，导致深夜/凌晨重复写入飞书表、污染历史记录。
+#    原因：GitHub Actions 的 schedule 是 best-effort 调度，不保证准时，且该仓库优先级低。
+#    兜底请改在 cron-job.org 上加第二档（如 16:20），不要依赖 GitHub schedule。
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: '导出日期 YYYY-MM-DD（留空=昨天）'
+        required: false
+        default: ''
+      dry_run:
+        description: '只拉取不写入（true/false）'
+        required: false
+        default: 'false'
+      skip_if_done:
+        description: '今天已跑过（成功/进行中）则跳过；仅第二档兜底传 true'
+        required: false
+        default: 'false'
+      backfill_dates:
+        description: '批量回填日期：2026-10-01~2026-10-12 或逗号分隔（回填时跳过 VSA）'
+        required: false
+        default: ''
+
+# 同一时间只允许一个导出运行（防止多档触发并行双写）
+concurrency:
+  group: gmv-daily-export
+  cancel-in-progress: false
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # 第二档兜底专用闸门：若最近 20 小时内已有「成功」或「进行中」的运行，则本次跳过，
+      # 避免 16:05 已写入、16:20 再重复写一遍污染飞书表历史记录。
+      # 仅当 16:05 那次失败或压根没触发时，第二档才真正执行。
+      - name: Gate - 跳过重复执行
+        id: gate
+        if: ${{ github.event.inputs.skip_if_done == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          CUTOFF=$(date -u -d '20 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          echo "检查窗口起点(UTC): $CUTOFF"
+          RUNS=$(curl -s -H "Authorization: token $GH_TOKEN" \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/workflows/daily-export.yml/runs?per_page=20")
+          FOUND=$(echo "$RUNS" | jq --arg cutoff "$CUTOFF" --argjson self "$GITHUB_RUN_ID" -r '
+            [.workflow_runs[]
+             | select(.id != $self)
+             | select(.created_at >= $cutoff)
+             | select(.status != "completed" or .conclusion == "success")
+            ] | length')
+          echo "窗口内已存在的运行数（不含本次）: $FOUND"
+          if [ "$FOUND" -gt 0 ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "⏭️ 今天已跑过，第二档跳过"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "▶️ 未检测到今天的有效运行，第二档执行"
+          fi
+
+      - uses: actions/checkout@v4
+        if: ${{ steps.gate.outputs.run != 'false' }}
+
+      - uses: actions/setup-python@v5
+        if: ${{ steps.gate.outputs.run != 'false' }}
+        with:
+          python-version: '3.11'
+
+      - name: Install deps
+        if: ${{ steps.gate.outputs.run != 'false' }}
+        run: pip install requests
+
+      - name: Run GMV export
+        if: ${{ steps.gate.outputs.run != 'false' }}
+        env:
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          EXPORT_DATE: ${{ github.event.inputs.date }}
+          BACKFILL_DATES: ${{ github.event.inputs.backfill_dates }}
+          DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        run: python cloud_export.py
+
+      - name: Run VSA export
+        if: ${{ steps.gate.outputs.run != 'false' && github.event.inputs.backfill_dates == '' }}
+        # 和 GMV 一起跑，取昨天日期；有消耗才写入，0 消耗默认过滤（回填模式跳过，只回填 GMV）
+        env:
+          TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
+          FEISHU_APP_ID: ${{ secrets.FEISHU_APP_ID }}
+          FEISHU_APP_SECRET: ${{ secrets.FEISHU_APP_SECRET }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          INPUT_DATE: ${{ github.event.inputs.date }}
+        run: |
+          if [ -n "$INPUT_DATE" ]; then
+            D="$INPUT_DATE"
+          else
+            D=$(date -d "yesterday" +%Y-%m-%d)
+          fi
+          export START_DATE="$D" END_DATE="$D"
+          echo "VSA 导出日期: $D"
+          python backfill_vsa.py
