@@ -35,7 +35,8 @@
 回填口径：每周一下午跑，回填「上周整周 + 本月至今」两段。
 
 环境变量：
-  TIKTOK_ACCESS_TOKEN        TikTok Marketing API access token
+  TIKTOK_ACCESS_TOKEN        TikTok Marketing API access token（兜底）
+  TT_TOKEN_URL / TT_TOKEN_KEY  Cloudflare Worker 托管 token（优先）
   FEISHU_APP_ID / FEISHU_APP_SECRET   飞书自建应用凭证（应用身份 tenant token 写表）
   FEISHU_WEBHOOK             飞书自定义机器人 webhook（通知）
   MODE                       可选：weekly（上周+本月至今，默认）/ last_week / month_to_date
@@ -52,6 +53,7 @@ import requests
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cloud_export import FeishuClient, log, notify
+from tiktok_token import resolve_tiktok_access_token
 
 # ────────────────────────── 固定业务配置 ──────────────────────────
 TIKTOK_BASE = "https://business-api.tiktok.com/open_api/v1.3"
@@ -414,7 +416,7 @@ def clear_and_write(feishu, ss_token, sheet_id, rows):
 
 # ────────────────────────── 主流程 ──────────────────────────
 def main():
-    access_token = os.environ.get("TIKTOK_ACCESS_TOKEN", "")
+    access_token, token_source = resolve_tiktok_access_token()
     feishu_app_id = os.environ.get("FEISHU_APP_ID", "")
     feishu_app_secret = os.environ.get("FEISHU_APP_SECRET", "")
     webhook = os.environ.get("FEISHU_WEBHOOK", "")
@@ -422,8 +424,9 @@ def main():
     mode = os.environ.get("MODE", "weekly")
 
     if not access_token:
-        log("缺少 TIKTOK_ACCESS_TOKEN")
+        log("缺少可用的 TikTok access_token（Worker 与 TIKTOK_ACCESS_TOKEN 均不可用）")
         sys.exit(1)
+    log(f"TikTok token 来源: {token_source}")
 
     # 确定回填日期范围
     today = beijing_now().date()
