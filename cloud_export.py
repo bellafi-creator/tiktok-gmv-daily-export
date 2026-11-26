@@ -9,7 +9,8 @@
   3. 成功/失败均通过飞书自定义机器人 webhook 通知
 
 环境变量（GitHub Secrets 注入）：
-  TIKTOK_ACCESS_TOKEN  TikTok Marketing API access token（必填）
+  TIKTOK_ACCESS_TOKEN  TikTok Marketing API access token（兜底）
+  TT_TOKEN_URL / TT_TOKEN_KEY   Cloudflare Worker 托管 token（优先）
   FEISHU_APP_ID              飞书自建应用 App ID（应用身份写表格用）
   FEISHU_APP_SECRET          飞书自建应用 App Secret（应用身份写表格用）
   FEISHU_WEBHOOK       飞书自定义机器人 webhook（通知用，可选）
@@ -27,6 +28,8 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import requests
+
+from tiktok_token import resolve_tiktok_access_token
 
 # ────────────────────────── 固定业务配置 ──────────────────────────
 TIKTOK_ACCOUNTS = [
@@ -472,15 +475,16 @@ def write_to_feishu(feishu, results, target_date):
 
 # ────────────────────────── 主流程 ──────────────────────────
 def main():
-    access_token = os.environ.get("TIKTOK_ACCESS_TOKEN", "")
+    access_token, token_source = resolve_tiktok_access_token()
     feishu_app_id = os.environ.get("FEISHU_APP_ID", "")
     feishu_app_secret = os.environ.get("FEISHU_APP_SECRET", "")
     webhook = os.environ.get("FEISHU_WEBHOOK", "")
     dry_run = os.environ.get("DRY_RUN", "") == "1"
 
     if not access_token:
-        log("缺少 TIKTOK_ACCESS_TOKEN 环境变量")
+        log("缺少可用的 TikTok access_token（Worker 与 TIKTOK_ACCESS_TOKEN 均不可用）")
         sys.exit(1)
+    log(f"TikTok token 来源: {token_source}")
 
     # 批量回填模式：BACKFILL_DATES="2026-10-01~2026-10-12"
     # 从旧到新逐天拉取写入（insert 到顶部，最终最新日期在最上）；
