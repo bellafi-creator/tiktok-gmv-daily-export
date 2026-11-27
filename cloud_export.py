@@ -58,14 +58,13 @@ def app_id_check(v):
 
 
 def notify(webhook, text):
-    """飞书自定义机器人通知（失败告警 / 成功汇报）。失败不抛异常。"""
-    if not webhook:
-        return
-    try:
-        requests.post(webhook, json={"msg_type": "text",
-                                     "content": {"text": text}}, timeout=15)
-    except Exception as e:
-        log(f"[warn] 飞书通知发送失败: {e}")
+    """统一飞书通知：应用机器人 → 群B（oc_4267...），失败回退 webhook。
+
+    保证 02 的 GMV/VSA/创意导出通知与其它脚本一样，统一由日报云端智能体
+    机器人发出，不依赖自定义 webhook。webhook 参数保留仅为兜底兼容。
+    """
+    from feishu_notify import notify as _notify
+    _notify(text, webhook=webhook, log=log)
 
 
 # ────────────────────────── TikTok API ──────────────────────────
