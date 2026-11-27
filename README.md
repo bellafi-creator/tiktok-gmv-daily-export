@@ -27,7 +27,7 @@ GitHub Actions (cron UTC 08:01 = 北京 16:01)
 
 | 名称 | 说明 |
 |---|---|
-| `TIKTOK_ACCESS_TOKEN` | 兜底 TikTok access token（约 24h 过期；配了 Worker 后仅在 Worker 不可用时生效） |
+| `TIKTOK_ACCESS_TOKEN` | 兜底 TikTok access token（Marketing API 广告主授权 token 长期有效；配了 Worker 后仅在 Worker 不可用时生效） |
 | `TT_TOKEN_URL` | 托管 Worker 根地址，如 `https://xxx.workers.dev` |
 | `TT_TOKEN_KEY` | 与 Worker `WORKER_KEY` 相同，用于 `/token?key=` 鉴权 |
 | `FEISHU_APP_ID` | 飞书自建应用 App ID（`cli_` 开头，建议新建归接手人所有） |
@@ -56,8 +56,9 @@ GitHub Actions (cron UTC 08:01 = 北京 16:01)
 2. 用有广告账户权限的 TikTok 账号登录同意
 3. Worker 自动加密替换 token，下一次定时任务自动用新 token
 
-应用过审拿到 `refresh_token` 后，Worker 的 Cron Trigger 每 12 小时自动续期，
-连第 1 步都不用做；未过审时仍需到期点一次 `/login`（约 24h 一次）。
+**当前应用已过审，走的是 Marketing API 广告主授权**，这种 token 长期有效、不会 24h 过期，
+也没有 `refresh_token` 这个概念——所以正常情况下第 1~3 步都不用做，是真正的完全自动化。
+只有在广告主于 TikTok 后台撤销了应用授权（token 失效）时，才需要走一次上面的 `/login` 重新授权。
 
 飞书侧已改为应用身份，token 每次自动获取，**无需手动维护**。
 
