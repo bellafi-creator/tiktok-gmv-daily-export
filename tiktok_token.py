@@ -35,7 +35,9 @@ def _fetch_from_worker(timeout=20):
     url = f"{url}{sep}key={urllib.parse.quote(key, safe='')}"
 
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as r:
+        # Cloudflare 会拦截默认 Python-urllib UA（返回 403），必须带正常 UA。
+        req = urllib.request.Request(url, headers={"User-Agent": "tiktok-token-client/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             payload = json.loads(r.read().decode("utf-8"))
         token = payload.get("token", "")
         if token:
