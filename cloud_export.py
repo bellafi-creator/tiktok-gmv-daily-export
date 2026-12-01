@@ -3,8 +3,8 @@
 """云端每日 GMV Max 导出（GitHub Actions 运行版，自包含）。
 
 每天北京时间 16:01 由 GitHub Actions 触发：
-  1. 拉取美区/墨区两个 TikTok 账户「昨天」的 GMV Max campaign 维度数据
-     （在投 ENABLE 且有消耗的链接）
+  1. 拉取美区/墨区/巴西三个 TikTok 账户「昨天」的 GMV Max campaign 维度数据
+     （有消耗的链接；巴西账户首列店铺标记为 BR）
   2. 写入飞书表格「GMVMAX后台数据」顶部（插入 N 行）
   3. 成功/失败均通过飞书自定义机器人 webhook 通知
 
@@ -34,9 +34,14 @@ from tiktok_token import resolve_tiktok_access_token
 # ────────────────────────── 固定业务配置 ──────────────────────────
 TIKTOK_ACCOUNTS = [
     {"advertiser_id": "7493492086189113361", "store_id": "7495352939804002843",
-     "region": "US", "shop_label": "1店"},
+     "region": "US", "shop_label": "1店", "account_name": ""},
     {"advertiser_id": "7650062062028439570", "store_id": "7494687738309805944",
-     "region": "MX", "shop_label": "MX"},
+     "region": "MX", "shop_label": "MX", "account_name": ""},
+    # 巴西（2026-12-01 新增）：只给广告账户 ID，store_id 留空由 /gmv_max/store/list/ 自动解析；
+    # 拉取异常只告警、不阻断美区/墨区导出。
+    {"advertiser_id": "7711324699114192914", "store_id": "",
+     "region": "BR", "shop_label": "BR",
+     "account_name": "个护-064563-METOO-045864-BX-BJSL-01-SINO-TT-SINO-TT"},
 ]
 FEISHU_WIKI_TOKEN = "BWDPwP8gvirqj8kIHzUcTaZ5nNf"   # wiki 节点 token（URL 里那串）
 FEISHU_SHEET_ID = "WBx2Yz"                            # GMVMAX后台数据 sheet id
@@ -114,7 +119,6 @@ def fetch_campaigns(access_token, advertiser_id):
 def fetch_report(access_token, advertiser_id, store_id, target_date):
     params = {
         "advertiser_id": advertiser_id,
-        "store_ids": json.dumps([store_id]),
         "start_date": target_date,
         "end_date": target_date,
         "metrics": json.dumps(["cost", "net_cost", "orders", "cost_per_order",
@@ -122,49 +126,118 @@ def fetch_report(access_token, advertiser_id, store_id, target_date):
         "dimensions": json.dumps(["campaign_id", "stat_time_day"]),
         "page_size": 1000,
     }
+    # store_id 为空时不传该筛选项（返回该广告账户下全部可用店铺数据）
+    if store_id:
+        params["store_ids"] = json.dumps([str(store_id)])
     return tiktok_get_all(f"{TIKTOK_BASE}/gmv_max/report/get/", params,
                           access_token)
 
 
-def fetch_data(access_token, target_date):
-    """拉两个账户指定日期数据，返回整理后的行列表。"""
+def resolve_store_id(access_token, advertiser_id, region=""):
+    """通过官方 /gmv_max/store/list/ 解析广告账户可用的 TikTok Shop ID。
+
+    巴西账户只提供了 advertiser_id，没有 store_id；这里按
+    is_gmv_max_available=true + 目标地区码优先选取，避免误用其它店铺。
+    """
+    data = tiktok_get(f"{TIKTOK_BASE}/gmv_max/store/list/",
+                      {"advertiser_id": advertiser_id}, access_token)
+    stores = data.get("store_list") or []
+    candidates = [s for s in stores if s.get("is_gmv_max_available")]
+    if not candidates:
+        candidates = stores
+    if region:
+        regional = [s for s in candidates
+                    if region in (s.get("targeting_region_codes") or [])]
+        if regional:
+            candidates = regional
+    if not candidates:
+        return "", ""
+    chosen = candidates[0]
+    if len(candidates) > 1:
+        log(f"  ⚠️ 账户 {advertiser_id} 有 {len(candidates)} 个可用店铺，"
+            f"取第一个: store_id={chosen.get('store_id')} "
+            f"name={chosen.get('store_name')}")
+    return str(chosen.get("store_id") or ""), str(chosen.get("store_name") or "")
+
+
+def fetch_data(access_token, target_date, warnings=None):
+    """拉三个账户指定日期数据，返回整理后的行列表。
+
+    warnings: 可选列表，收集非致命异常（目前仅巴西账户）。美区/墨区任何异常仍直接抛出。
+    """
     results = []
     for acc in TIKTOK_ACCOUNTS:
-        camps = fetch_campaigns(access_token, acc["advertiser_id"])
-        name_map = {c["campaign_id"]: c.get("campaign_name", "") for c in camps}
+        try:
+            camps = fetch_campaigns(access_token, acc["advertiser_id"])
+            name_map = {c["campaign_id"]: c.get("campaign_name", "") for c in camps}
 
-        rows = fetch_report(access_token, acc["advertiser_id"],
-                            acc["store_id"], target_date)
-        for r in rows:
-            cid = r["dimensions"]["campaign_id"]
-            m = r["metrics"]
-            cost = float(m.get("cost") or 0)
-            if cost <= 0:
-                continue   # 有消耗才写
-                # ⚠️ 不做 operation_status=ENABLE 过滤：campaign 关停后
-                # 历史数据仍需导出（2026-10-13 曾因此漏掉美区 10/01~10/03）
-            orders = int(m.get("orders") or 0)
-            results.append([
-                acc["shop_label"],
-                str(cid),                      # 文本，防 19 位精度丢失
-                name_map.get(cid, ""),
-                round(cost, 2),
-                round(float(m.get("net_cost") or 0), 2),   # API 实际净消耗
-                orders,
-                round(float(m.get("cost_per_order") or 0), 2) if orders > 0 else 0,
-                round(float(m.get("gross_revenue") or 0), 2),
-                round(float(m.get("roi") or 0), 2),
-                "USD",
-                target_date.replace("-", "/"),
-            ])
-    # 排序：美区在前，Cost 降序
-    results.sort(key=lambda x: (x[0] != "1店", -x[3]))
+            store_id = str(acc.get("store_id") or "")
+            if not store_id:
+                store_id, store_name = resolve_store_id(
+                    access_token, acc["advertiser_id"], acc.get("region", ""))
+                if store_id:
+                    log(f"  {acc['shop_label']} 店铺: {store_name or '未知'} "
+                        f"(store_id={store_id})")
+                else:
+                    log(f"  ⚠️ {acc['shop_label']} 未解析到 store_id，尝试不带店铺筛选拉报表")
+            try:
+                rows = fetch_report(access_token, acc["advertiser_id"],
+                                    store_id, target_date)
+            except Exception as e:
+                # 有 store_id 但报表失败时，再尝试不带店铺筛选兜底
+                if not store_id:
+                    raise
+                log(f"  ⚠️ {acc['shop_label']} 带店铺筛选拉取失败，尝试全店铺兜底: {str(e)[:200]}")
+                rows = fetch_report(access_token, acc["advertiser_id"], "", target_date)
+
+            acc_count = 0
+            for r in rows:
+                cid = r["dimensions"]["campaign_id"]
+                m = r["metrics"]
+                cost = float(m.get("cost") or 0)
+                if cost <= 0:
+                    continue   # 有消耗才写
+                    # ⚠️ 不做 operation_status=ENABLE 过滤：campaign 关停后
+                    # 历史数据仍需导出（2026-10-13 曾因此漏掉美区 10/01~10/03）
+                orders = int(m.get("orders") or 0)
+                acc_count += 1
+                results.append([
+                    acc["shop_label"],
+                    str(cid),                  # 文本，防 19 位精度丢失
+                    name_map.get(cid, ""),
+                    round(cost, 2),
+                    round(float(m.get("net_cost") or 0), 2),   # API 实际净消耗
+                    orders,
+                    round(float(m.get("cost_per_order") or 0), 2) if orders > 0 else 0,
+                    round(float(m.get("gross_revenue") or 0), 2),
+                    round(float(m.get("roi") or 0), 2),
+                    "USD",
+                    target_date.replace("-", "/"),
+                ])
+            log(f"  {acc['shop_label']} 拉到 {acc_count} 条有消耗数据")
+        except Exception as e:
+            if acc.get("region") != "BR":
+                raise   # 美区/墨区数据异常属于致命错误，保持原行为
+            msg = f"巴西账户拉取失败: {str(e)[:300]}"
+            log(f"  ⚠️ {msg}（不影响美区/墨区写入）")
+            if warnings is not None:
+                warnings.append(msg)
+
+    # 排序：美区 → 墨区 → 巴西，各区内 Cost 降序
+    shop_order = {"1店": 0, "MX": 1, "BR": 2}
+    results.sort(key=lambda x: (shop_order.get(x[0], 3), -x[3]))
     return results
 
 
 def data_complete(results):
-    """完整性：两个店铺都至少 1 条。"""
+    """完整性：美区/墨区都至少 1 条。
+
+    巴西账户可能某天没有消耗，或其 token 尚未授权；不将其纳入硬性完整性检查，
+    避免阻断美区/墨区写表。巴西拉取失败会通过 warnings 单独告警。
+    """
     for acc in TIKTOK_ACCOUNTS:
+        if acc.get("region") == "BR":
+            continue
         if not any(r[0] == acc["shop_label"] for r in results):
             return False, f"{acc['shop_label']} 无数据（TikTok 可能未更新）"
     return True, "OK"
@@ -495,20 +568,23 @@ def main():
         feishu = FeishuClient(feishu_app_id, feishu_app_secret)
         summary = []
         for d in dates:
+            warnings = []
             try:
-                results = fetch_data(access_token, d)
+                results = fetch_data(access_token, d, warnings)
             except Exception as e:
                 log(f"[{d}] 拉取失败: {str(e)[:200]}")
                 summary.append(f"{d}: 拉取失败")
                 continue
             us_n = sum(1 for r in results if r[0] == "1店")
             mx_n = sum(1 for r in results if r[0] == "MX")
-            log(f"[{d}] 美区 {us_n} 条，墨区 {mx_n} 条")
+            br_n = sum(1 for r in results if r[0] == "BR")
+            log(f"[{d}] 美区 {us_n} 条，墨区 {mx_n} 条，巴西 {br_n} 条"
+                + (f"；{'; '.join(warnings)}" if warnings else ""))
             for r in results:
                 log(f"  {r[0]} | {r[2]} | cost=${r[3]} net=${r[4]} "
                     f"orders={r[5]} gmv=${r[7]} roi={r[8]}")
             if dry_run:
-                summary.append(f"{d}: DRY_RUN 美区{us_n}/墨区{mx_n}")
+                summary.append(f"{d}: DRY_RUN 美区{us_n}/墨区{mx_n}/巴西{br_n}")
                 continue
             if not results:
                 summary.append(f"{d}: 无数据")
@@ -516,7 +592,8 @@ def main():
             try:
                 status = write_to_feishu(feishu, results, d)
                 if status == "written":
-                    summary.append(f"{d}: 已写 美区{us_n}/墨区{mx_n}")
+                    summary.append(f"{d}: 已写 美区{us_n}/墨区{mx_n}/巴西{br_n}"
+                                   + (f"（{'; '.join(warnings)}）" if warnings else ""))
                 else:
                     summary.append(f"{d}: 已存在跳过")
             except Exception as e:
@@ -536,9 +613,11 @@ def main():
 
     # 拉取（数据未就绪自动重试）
     results = []
+    warnings = []
     for attempt in range(1, RETRY_ATTEMPTS + 1):
+        warnings = []
         try:
-            results = fetch_data(access_token, target_date)
+            results = fetch_data(access_token, target_date, warnings)
         except RuntimeError as e:
             err = str(e)
             log(f"拉取失败({attempt}/{RETRY_ATTEMPTS}): {err}")
@@ -565,7 +644,10 @@ def main():
 
     us_n = sum(1 for r in results if r[0] == "1店")
     mx_n = sum(1 for r in results if r[0] == "MX")
-    log(f"美区 {us_n} 条，墨区 {mx_n} 条")
+    br_n = sum(1 for r in results if r[0] == "BR")
+    log(f"美区 {us_n} 条，墨区 {mx_n} 条，巴西 {br_n} 条")
+    for w in warnings:
+        log(f"  ⚠️ {w}")
     for r in results:
         log(f"  {r[0]} | {r[2]} | cost=${r[3]} net=${r[4]} "
             f"orders={r[5]} gmv=${r[7]} roi={r[8]}")
@@ -576,7 +658,8 @@ def main():
 
     if not (app_id_check(feishu_app_id) and app_id_check(feishu_app_secret)):
         log("缺少 FEISHU_APP_ID / FEISHU_APP_SECRET，无法写表格")
-        notify(webhook, f"[GMV导出] {target_date} 数据已拉取（美区{us_n}/墨区{mx_n}）"
+        notify(webhook, f"[GMV导出] {target_date} 数据已拉取"
+                        f"（美区{us_n}/墨区{mx_n}/巴西{br_n}）"
                         f"，但缺少飞书应用凭据未写入表格")
         sys.exit(1)
 
@@ -584,9 +667,10 @@ def main():
         feishu = FeishuClient(feishu_app_id, feishu_app_secret)
         status = write_to_feishu(feishu, results, target_date)
         if status == "written":
-            log(f"✓ 写入成功: {target_date} 美区{us_n}条 墨区{mx_n}条")
+            log(f"✓ 写入成功: {target_date} 美区{us_n}条 墨区{mx_n}条 巴西{br_n}条")
             notify(webhook, f"[GMV导出] {target_date} 已写入飞书表格："
-                            f"美区 {us_n} 条 / 墨区 {mx_n} 条")
+                            f"美区 {us_n} 条 / 墨区 {mx_n} 条 / 巴西 {br_n} 条"
+                            + (f"\n⚠️ {'; '.join(warnings)}" if warnings else ""))
         else:
             log("跳过写入（已存在）")
     except Exception as e:
