@@ -13,7 +13,7 @@ jobs:
           python -m pip install --quiet pynacl
           python - <<'PY'
           import base64, json, os, urllib.request
-          from nacl.public import SealedBox
+          from nacl.public import SealedBox, PublicKey
           from nacl.encoding import Base64Encoder
           token = os.environ['TIKTOK_ACCESS_TOKEN'].strip()
           assert token, 'empty token'
@@ -26,7 +26,7 @@ jobs:
                   raw = r.read()
                   return json.loads(raw) if raw else {}
           pk = api('GET', '/repos/bellafi-creator/tiktok-balance-monitor/actions/secrets/public-key')
-          sb = SealedBox(Base64Encoder.decode(pk['key'].encode()))
+          sb = SealedBox(PublicKey(Base64Encoder.decode(pk['key'].encode())))
           enc = base64.b64encode(sb.encrypt(token.encode())).decode()
           api('PUT', '/repos/bellafi-creator/tiktok-balance-monitor/actions/secrets/TT_ACCESS_TOKEN',
               {'encrypted_value': enc, 'key_id': pk['key_id']})
